@@ -285,6 +285,7 @@ def recommend(
     filters: HardConstraints | None = None,
     top_k: int = TOP_K,
     scoring: str = "llm",
+    default_budget: float | None = None,
 ) -> RecommendResult:
     """执行完整的选品流水线。filters 中的显式约束优先于解析结果。
 
@@ -297,7 +298,7 @@ def recommend(
     hard = intent.hard
     if filters:
         hard = hard.model_dump()
-        for key, value in filters.model_dump(exclude_none=True).items():
+        for key, value in filters.model_dump(exclude_none=True, exclude_defaults=True).items():
             hard[key] = value
         hard = HardConstraints.model_validate(hard)
 
@@ -314,11 +315,17 @@ def recommend(
             question="想先了解两点：你的预算大概是多少？主要使用场景或必须满足的功能是什么？",
         )
 
+    budget_note = ""
+    if (default_budget is not None and hard.price_min is None and hard.price_max is None
+            and not re.search(r"预算不限|不限预算|不设上限|不考虑价格|不设预算|不限价格|价格不限", query)):
+        hard.price_max = default_budget
+        budget_note = f"已使用常用预算上限 ¥{default_budget:,.2f}。"
+
     candidates = recall(hard, keyword=query[:20])
     if not candidates:
         return RecommendResult(
             mode="no_result",
-            summary="当前商品库中没有符合全部硬约束的商品，可以放宽预算或品牌限制后再试。",
+            summary=budget_note + "当前商品库中没有符合全部硬约束的商品，可以放宽预算或品牌限制后再试。",
         )
 
     constraints = _flatten(intent.soft)
@@ -349,5 +356,6 @@ def recommend(
     return RecommendResult(
         mode="ok",
         items=items,
-        summary=f"召回 {len(candidates)} 款候选，按软约束（{constraint_desc}）加权打分后取前 {len(items)} 款。",
+        summary=budget_note + f"从 {len(candidates)} 款候选中选出 {len(items)} 款。"
+        + (f"已考虑：{constraint_desc}。" if constraints else "已按口碑排序。"),
     )

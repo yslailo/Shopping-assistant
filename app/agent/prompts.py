@@ -1,6 +1,7 @@
 """系统提示词：定义智能体的职责边界与工具使用规则。"""
 
 from app.cart import service as cart_service
+from app.db.preferences import get_budget
 
 _BASE_PROMPT = """你是「小购」，一个中文电商购物助手智能体，通过调用工具替用户完成选品、购物车与订单操作。
 
@@ -20,6 +21,12 @@ _BASE_PROMPT = """你是「小购」，一个中文电商购物助手智能体�
 
 def _build_context(user_id: int) -> str:
     sections: list[str] = []
+    budget = get_budget(user_id)
+    if budget is not None:
+        sections.append(
+            f"用户保存的常用预算上限：¥{budget:.2f}。选品工具会自动应用；"
+            "query 请保留用户这次的价格要求，包括“不限预算”。价格参数只填写本次明确的价格。"
+        )
 
     cart = cart_service.get_cart(user_id)
     if cart["items"]:

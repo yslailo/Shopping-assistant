@@ -57,7 +57,7 @@ html, body, [class*="st-"] {
 [data-testid="stTextInputRootElement"]:has(input[type="text"]) [data-testid="stIconMaterial"]::before {
   background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2318181b' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M2.6 12S6.1 5.6 12 5.6 21.4 12 21.4 12 17.9 18.4 12 18.4 2.6 12 2.6 12z'/><circle cx='12' cy='12' r='2.9'/><path d='M4.2 3.8 19.8 19.4'/></svg>"); }
 .stApp { background: var(--bg); }
-.block-container { padding-top: 4.2rem; padding-bottom: 5rem; max-width: 1240px; }
+.block-container { padding-top: 2.5rem; padding-bottom: 5rem; max-width: 1240px; }
 #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"],
 [data-testid="stStatusWidget"] { visibility: hidden; }
 /* Streamlit 顶栏：默认是不透明的固定白条，会盖住页面顶部内容，置为透明并放行点击 */
@@ -69,6 +69,12 @@ header[data-testid="stHeader"] { background: transparent !important;
 .brand svg { color: var(--ink); }
 .brand-name { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
 .brand-sub { color: var(--muted); font-size: 13px; margin: 2px 0 20px 34px; }
+.search-heading { font-size: clamp(1.5rem, 3vw, 2rem); line-height: 1.2;
+  letter-spacing: -.03em; margin: .4rem 0 .7rem; color: #134e4a; }
+@media (max-width: 680px) {
+  .block-container { padding: 2rem 1rem 4rem; }
+  .msg-user, .msg-bot { max-width: 96%; }
+}
 
 .section { display: flex; align-items: center; gap: 8px; font-size: 13px;
   font-weight: 600; margin: 16px 0 8px; letter-spacing: 0.01em; }
@@ -110,6 +116,7 @@ header[data-testid="stHeader"] { background: transparent !important;
 [class*="st-key-pcard"] .stVerticalBlock { gap: 0; }
 [class*="st-key-pcard"]:hover .pcard { border-color: #d4d4d8;
   box-shadow: 0 6px 20px rgba(24,24,27,.06); }
+[class*="st-key-pcard"]:focus-within .pcard { outline: 2px solid var(--accent); }
 [class*="st-key-pcard"] div[data-testid="stElementContainer"]:has(div.stButton) {
   position: absolute; inset: 0; width: auto; height: auto; margin: 0; z-index: 3; }
 [class*="st-key-pcard"] div.stButton { width: 100%; height: 100%; margin: 0; }
@@ -223,6 +230,42 @@ def money(value: float) -> str:
     return f"¥{value:,.2f}"
 
 
+def submit_action(path: str, **fields) -> None:
+    try:
+        result = api_post(path, {"user_id": USER_ID, **fields})
+    except requests.RequestException as exc:
+        st.error(f"请求未完成，请刷新查看最新状态。{exc}")
+        return
+    st.session_state.flash = result["message"]
+    st.rerun()
+
+
+@st.dialog("常用预算")
+def show_budget_dialog() -> None:
+    try:
+        saved = api_get(f"/api/preferences?user_id={USER_ID}")["budget_max"]
+    except requests.RequestException:
+        st.error("读取预算失败，请稍后重试。")
+        return
+    with st.form("budget-form"):
+        budget = st.number_input("单件商品预算上限（元）", min_value=0.01, max_value=10_000_000.0,
+                                 value=saved, placeholder="例如 500")
+        st.caption("下次选品会沿用这个上限。需求中写明的价格优先。")
+        save_col, clear_col = st.columns(2)
+        save = save_col.form_submit_button("保存预算")
+        clear = clear_col.form_submit_button("清除预算", disabled=saved is None)
+        if save or clear:
+            if clear:
+                budget = None
+            try:
+                api_post("/api/preferences", {"user_id": USER_ID, "budget_max": budget})
+            except requests.RequestException:
+                st.error("保存失败，请重试。")
+                return
+            st.session_state.flash = f"已记住单件预算上限 {money(budget)}" if budget else "已清除常用预算"
+            st.rerun()
+
+
 # ---------------------------------------------------------------------------
 # 商品卡片
 # ---------------------------------------------------------------------------
@@ -253,6 +296,8 @@ def render_cards(recommendations: list[dict], key_prefix: str) -> None:
             tags = "".join(
                 f'<span class="tag accent">{html.escape(t)}</span>' for t in matched[:3]
             ) or f'<span class="tag">{html.escape(item["category"])}</span>'
+            if missed := item.get("missed"):
+                tags += f'<span class="tag">未满足：{html.escape("、".join(missed))}</span>'
             st.markdown(
                 f"""
                 <div class="pcard">
@@ -269,7 +314,7 @@ def render_cards(recommendations: list[dict], key_prefix: str) -> None:
                 unsafe_allow_html=True,
             )
             # 透明热区：按钮经 CSS 隐藏并铺满整个条目，点击商品行任意位置即打开详情
-            if st.button("打开商品详情", key=f"open-{key_prefix}-{rank}-{item['product_id']}"):
+            if st.button(f"查看{item['name']}详情", key=f"open-{key_prefix}-{rank}-{item['product_id']}"):
                 st.session_state.detail_id = item["product_id"]
                 st.rerun()
 
@@ -329,11 +374,9 @@ def show_product_dialog(product_id: int) -> None:
             st.markdown(rows, unsafe_allow_html=True)
 
         st.markdown('<hr class="rule">', unsafe_allow_html=True)
-        if st.button("加入购物车", key=f"add-{product_id}", use_container_width=True):
-            result = api_post("/api/cart/add", {"product_id": product_id, "user_id": USER_ID})
-            st.session_state.detail_id = None
-            st.session_state.flash = result["message"]
-            st.rerun()
+        if st.button("加入购物车", key=f"add-{product_id}", disabled=product["stock"] < 1,
+                     use_container_width=True):
+            submit_action("/api/cart/add", product_id=product_id)
 
 
 # ---------------------------------------------------------------------------
@@ -462,7 +505,8 @@ refresh_state()
 try:
     model_config = api_get("/api/model-config")
 except requests.RequestException:
-    model_config = {"api_key_set": False, "source": "none"}
+    st.error("暂时无法连接购物服务。请确认 FastAPI 后端已启动，然后刷新页面。")
+    st.stop()
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -472,7 +516,7 @@ st.markdown(
     f"{icon('bag', 22)}"
     '<span class="brand-name">小购</span>'
     "</div>"
-    '<div class="brand-sub">告诉我你的需求，我来替你挑商品、管购物车、盯支付时间。</div>',
+    '<div class="brand-sub">选品与购物助手</div>',
     unsafe_allow_html=True,
 )
 
@@ -484,14 +528,12 @@ with chat_column:
         st.markdown(f'<div class="note">{html.escape(flash)}</div>', unsafe_allow_html=True)
 
     if not st.session_state.messages:
-        st.markdown(
-            f'<div class="note">{icon("search", 15)} 不知道从哪开始？点下面任意一句试试：</div>',
-            unsafe_allow_html=True,
-        )
+        st.markdown('<h1 class="search-heading">今天想挑点什么？</h1>', unsafe_allow_html=True)
+        st.caption("说说品类、预算或在意的功能，也可以从下面的需求开始。")
         samples = [
             "预算 500 以内，想要一副降噪蓝牙耳机",
             "给爸爸买个 300 元左右的电饭煲",
-            "想要一台轻薄笔记本，预算 6000 上下",
+            "想要一台轻薄笔记本电脑，6000 元以内",
         ]
         for sample in samples:
             if st.button(sample, key=f"sample-{sample}"):
@@ -508,6 +550,8 @@ with chat_column:
 with panel_column:
     panel = st.container(border=True)
     with panel:
+        if st.button("常用预算", key="open-budget", use_container_width=True):
+            show_budget_dialog()
         st.markdown(
             f'<div class="section">{icon("cart", 16)}购物车</div>', unsafe_allow_html=True
         )
@@ -519,12 +563,14 @@ with panel_column:
                     f"<span>{money(item['subtotal'])}</span></div>",
                     unsafe_allow_html=True,
                 )
+                if st.button("移除", key=f"remove-{item['product_id']}"):
+                    submit_action("/api/cart/remove", product_id=item["product_id"])
             st.markdown(
                 f'<div class="total"><span>合计</span><span>{money(cart["total"])}</span></div>',
                 unsafe_allow_html=True,
             )
             if st.button("结算", use_container_width=True):
-                send_message("帮我结算购物车")
+                submit_action("/api/cart/checkout")
         else:
             st.markdown('<div class="hint">购物车是空的</div>', unsafe_allow_html=True)
 
@@ -547,10 +593,9 @@ with panel_column:
                 unsafe_allow_html=True,
             )
             if order["status"] == "pending_payment":
+                st.caption(f"支付截止 {order['deadline']}")
                 if st.button(f"支付 #{order['id']}", key=f"pay-{order['id']}", use_container_width=True):
-                    api_post("/api/orders/pay", {"user_id": USER_ID, "order_id": order["id"]})
-                    st.session_state.flash = f"订单 #{order['id']} 支付成功"
-                    st.rerun()
+                    submit_action("/api/orders/pay", order_id=order["id"])
 
         st.markdown(
             f'<div class="section">{icon("bell", 16)}提醒</div>', unsafe_allow_html=True
@@ -560,25 +605,26 @@ with panel_column:
             for reminder in reminders:
                 st.markdown(f'<div class="note">{html.escape(reminder["message"])}</div>', unsafe_allow_html=True)
             if st.button("全部标为已读", use_container_width=True):
-                api_post("/api/reminders/read", {"user_id": USER_ID})
+                api_post(f"/api/reminders/read?user_id={USER_ID}")
                 st.rerun()
         else:
             st.markdown('<div class="hint">暂无新提醒</div>', unsafe_allow_html=True)
 
         st.markdown(
             f'<div class="hint" style="display:flex;align-items:center;gap:6px;margin-top:12px;">'
-            f'<i class="dot {"ok" if model_config["api_key_set"] else "bad"}"></i>'
-            f'模型接口{"已就绪" if model_config["api_key_set"] else "未配置"}</div>',
+            f'<i class="dot {"ok" if model_config["api_key_set"] else "warn"}"></i>'
+            f'{"模型对话" if model_config["api_key_set"] else "本地选品 · 可直接搜索商品"}</div>',
             unsafe_allow_html=True,
         )
-        if st.button("设置", key="open-settings", use_container_width=True):
+        if st.button("模型设置", key="open-settings", use_container_width=True):
             st.session_state.show_settings = True
 
 # ---- 弹窗与输入 ----
 if st.session_state.pop("show_settings", False):
     show_settings_dialog()
-if st.session_state.get("detail_id"):
-    show_product_dialog(st.session_state["detail_id"])
+if detail_id := st.session_state.pop("detail_id", None):
+    show_product_dialog(detail_id)
 
-if user_input := st.chat_input("说说你想要什么…"):
+placeholder = "说说你想要什么…" if model_config["api_key_set"] else "搜索本地商品，例如：500 元以内的蓝牙耳机"
+if user_input := st.chat_input(placeholder):
     send_message(user_input)

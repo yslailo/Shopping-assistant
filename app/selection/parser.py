@@ -64,14 +64,22 @@ def _load_vocab(db_path: str | None = None) -> dict[str, set[str]]:
 # 预算表达式的几种常见说法：300以内 / 300以下 / 300左右 / 300以上 / 预算300
 _PRICE_RULES: list[tuple[str, str]] = [
     (r"(\d+(?:\.\d+)?)\s*(?:元|块)?\s*(?:以内|以下|之内)", "max"),
-    (r"(?:超过|高于)\s*(\d+(?:\.\d+)?)", "max"),
+    (r"(?:不超过|不高于|最多|上限)\s*(\d+(?:\.\d+)?)", "max"),
+    (r"(?:不低于|至少|超过|高于)\s*(\d+(?:\.\d+)?)", "min"),
     (r"(\d+(?:\.\d+)?)\s*(?:元|块)?\s*(?:以上|往上)", "min"),
-    (r"预算\s*(\d+(?:\.\d+)?)", "around"),
-    (r"(\d+(?:\.\d+)?)\s*(?:元|块)?\s*左右", "around"),
+    (r"(\d+(?:\.\d+)?)\s*(?:元|块)?\s*(?:左右|上下)", "around"),
+    (r"预算\s*(\d+(?:\.\d+)?)", "max"),
 ]
 
 
 def _parse_price(text: str) -> tuple[float | None, float | None]:
+    interval = re.search(
+        r"(?P<prefix>预算|价格)?\s*(\d+(?:\.\d+)?)\s*(?:元|块)?\s*[-~～到至]\s*"
+        r"(\d+(?:\.\d+)?)\s*(?P<unit>元|块)?",
+        text,
+    )
+    if interval and (interval["prefix"] or interval["unit"]):
+        return float(interval[2]), float(interval[3])
     for pattern, mode in _PRICE_RULES:
         matched = re.search(pattern, text)
         if not matched:

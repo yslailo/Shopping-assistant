@@ -11,6 +11,7 @@ import json
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.cart import service as cart_service
+from app.db.preferences import get_budget
 from app.selection import pipeline
 from app.selection.parser import HardConstraints
 
@@ -169,7 +170,12 @@ def get_last_recommendations(session_key: str) -> list[dict]:
     return _last_recommendations.get(session_key, [])
 
 
-def _format_recommendation(result: pipeline.RecommendResult, session_key: str) -> str:
+def forget_session(session_key: str) -> None:
+    _last_recommendations.pop(session_key, None)
+    _tool_failures.pop(session_key, None)
+
+
+def _format_recommendation(result: pipeline.RecommendResult) -> str:
     if result.mode == "clarification":
         return f"NEED_CLARIFICATION: {result.question}"
     if result.mode == "no_result":
@@ -188,7 +194,10 @@ def _format_recommendation(result: pipeline.RecommendResult, session_key: str) -
     lines.append('用户说"第N款/那个"时，请用 add_to_cart 的 selection_index 参数加购。')
     lines.append("注意：推荐结果已由界面渲染成商品卡片展示给用户，回复中不要重复罗列商品清单。")
 
-    # 前端会把推荐结果渲染成可点击的商品卡片，这里同步保存结构化数据
+    return "\n".join(lines)
+
+
+def _remember_recommendations(result: pipeline.RecommendResult, session_key: str) -> None:
     _last_recommendations[session_key] = [
         {
             "product_id": item.product["id"],
@@ -207,18 +216,18 @@ def _format_recommendation(result: pipeline.RecommendResult, session_key: str) -
         }
         for item in result.items
     ]
-    return "\n".join(lines)
 
 
-def _tool_search_products(user_id: int, args: "SearchArgs", session_key: str) -> str:
+def search_products(user_id: int, args: SearchArgs, session_key: str) -> pipeline.RecommendResult:
     filters = HardConstraints(
         category=args.category,
         brand_in=[args.brand] if args.brand else [],
         price_min=args.price_min,
         price_max=args.price_max,
     )
-    result = pipeline.recommend(args.query, filters=filters)
-    return _format_recommendation(result, session_key)
+    result = pipeline.recommend(args.query, filters=filters, default_budget=get_budget(user_id))
+    _remember_recommendations(result, session_key)
+    return result
 
 
 def _tool_add_to_cart(user_id: int, args: "AddToCartArgs", session_key: str) -> str:
@@ -293,7 +302,7 @@ def execute_tool(user_id: int, name: str, arguments_json: str, session_key: str 
 
 def _dispatch(user_id: int, name: str, args: BaseModel, session_key: str) -> str:
     if name == "search_products":
-        return _tool_search_products(user_id, args, session_key)
+        return _format_recommendation(search_products(user_id, args, session_key))
     if name == "add_to_cart":
         return _tool_add_to_cart(user_id, args, session_key)
     if name == "remove_from_cart":

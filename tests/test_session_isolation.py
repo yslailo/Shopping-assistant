@@ -52,7 +52,7 @@ def test_history_isolated_between_sessions(db, fake_llm):
     loop.run_turn(1, "推荐降噪耳机", session_id="win-a")
     loop.run_turn(1, "推荐电饭煲", session_id="win-b")
 
-    assert loop._sessions["win-a"] == [
+    assert loop._sessions[loop._session_key(1, "win-a")] == [
         {"role": "user", "content": "推荐降噪耳机"},
         {"role": "assistant", "content": "好的"},
     ]

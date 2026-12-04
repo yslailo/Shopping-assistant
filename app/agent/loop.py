@@ -24,10 +24,11 @@ _sessions: dict[str, list[dict]] = {}
 
 def _session_key(user_id: int, session_id: str) -> str:
     """会话隔离键：优先前端 session_id，缺省回退到用户级（脚本/测试场景）。"""
-    return session_id.strip() if session_id and session_id.strip() else f"user:{user_id}"
+    account = f"user:{user_id}"
+    return f"{account}:{session_id.strip()}" if session_id and session_id.strip() else account
 
 
-def run_turn_stream(user_id: int, user_message: str, session_id: str = ""):
+def run_turn_stream(user_id: int, user_message: str, session_id: str = "", *, local_search: bool = False):
     """流式处理一轮用户输入，产出事件字典。
 
     事件格式：
@@ -41,26 +42,54 @@ def run_turn_stream(user_id: int, user_message: str, session_id: str = ""):
 
     session_key = _session_key(user_id, session_id)
     if session_key not in _sessions and len(_sessions) >= MAX_SESSIONS:
-        _sessions.pop(next(iter(_sessions)))  # 淘汰最早创建的会话，防止内存无限增长
+        oldest = next(iter(_sessions))
+        del _sessions[oldest]
+        tools.forget_session(oldest)
     history = _sessions.setdefault(session_key, [])
-    history.append({"role": "user", "content": user_message})
-
-    messages: list[dict] = [{"role": "system", "content": build_system_prompt(user_id)}]
-    messages.extend(history[-HISTORY_LIMIT:])
+    current = {"role": "user", "content": user_message}
+    previous_cards = tools.get_last_recommendations(session_key)
 
     reply_parts: list[str] = []
+    if local_search:
+        query = user_message.strip()
+        if 0 < len(query) <= 200:
+            result = tools.search_products(user_id, tools.SearchArgs(query=query), session_key)
+            reply_parts.append(result.question or result.summary)
+        else:
+            reply_parts.append("请输入 1 至 200 个字的商品需求。")
+        yield {"delta": reply_parts[0]}
+    else:
+        messages = [{"role": "system", "content": build_system_prompt(user_id)}, *history, current]
+        for chunk in _model_reply(user_id, session_key, messages):
+            reply_parts.append(chunk)
+            yield {"delta": chunk}
+
+    reply = "".join(reply_parts).strip() or "这一轮没有收到回复，请换个说法再试一次。"
+    history.extend([current, {"role": "assistant", "content": reply}])
+    del history[:-HISTORY_LIMIT]
+    cards = tools.get_last_recommendations(session_key)
+    yield {
+        "done": {
+            "reply": reply,
+            "cart": cart_service.get_cart(user_id),
+            "recommendations": cards if cards is not previous_cards else [],
+            "reminders": cart_service.list_reminders(user_id, unread_only=True),
+        }
+    }
+
+
+def _model_reply(user_id: int, session_key: str, messages: list[dict]):
     for _step in range(MAX_STEPS):
         round_content: list[str] = []
         round_tool_calls = None
         for event in llm.stream_chat(messages, tools=tools.TOOL_SCHEMAS, purpose="agent"):
             if "content" in event:
                 round_content.append(event["content"])
-                yield {"delta": event["content"]}
+                yield event["content"]
             elif "tool_calls" in event:
                 round_tool_calls = event["tool_calls"]
 
         text = "".join(round_content)
-        reply_parts.append(text)
         if not round_tool_calls:
             break  # 没有工具调用说明是最终回复
 
@@ -68,21 +97,6 @@ def run_turn_stream(user_id: int, user_message: str, session_id: str = ""):
         for call in round_tool_calls:
             result = tools.execute_tool(user_id, call["function"]["name"], call["function"]["arguments"], session_key)
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-
-    reply = "".join(reply_parts).strip()
-    if not reply:
-        reply = "抱歉，这一轮没有处理成功，请换个说法再试一次。"
-
-    history.append({"role": "assistant", "content": reply})
-
-    yield {
-        "done": {
-            "reply": reply,
-            "cart": cart_service.get_cart(user_id),
-            "recommendations": tools.get_last_recommendations(session_key),
-            "reminders": cart_service.list_reminders(user_id, unread_only=True),
-        }
-    }
 
 
 def run_turn(user_id: int, user_message: str, session_id: str = "") -> dict:

@@ -7,6 +7,14 @@
 import pytest
 
 from app.agent import tools
+from app.config import settings
+from app.db.database import init_db
+
+
+@pytest.fixture
+def empty_cart_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "db_path", str(tmp_path / "shop.db"))
+    init_db()
 
 
 @pytest.fixture(autouse=True)
@@ -68,12 +76,12 @@ def test_business_rejection_is_not_counted_as_tool_failure():
     assert tools._tool_failures.get("s1", 0) == 0
 
 
-def test_success_resets_failure_counter():
+def test_success_resets_failure_counter(empty_cart_db):
     tools.execute_tool(1, "add_to_cart", '{"product_id": "abc"}', "s1")
     tools.execute_tool(1, "view_cart", "{}", "s1")
     assert tools._tool_failures.get("s1", 0) == 0
 
 
-def test_empty_arguments_accepted_for_view_cart():
+def test_empty_arguments_accepted_for_view_cart(empty_cart_db):
     result = tools.execute_tool(1, "view_cart", "", "s1")
     assert "购物车" in result

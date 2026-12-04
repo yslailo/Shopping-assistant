@@ -34,6 +34,11 @@ CREATE INDEX IF NOT EXISTS idx_products_category_price ON products (category, pr
 CREATE INDEX IF NOT EXISTS idx_products_brand ON products (brand);
 CREATE INDEX IF NOT EXISTS idx_products_rating ON products (rating);
 
+CREATE TABLE IF NOT EXISTS shopping_preferences (
+    user_id INTEGER PRIMARY KEY,
+    budget_max REAL NOT NULL CHECK (budget_max > 0)
+);
+
 CREATE TABLE IF NOT EXISTS cart_items (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id     INTEGER NOT NULL,

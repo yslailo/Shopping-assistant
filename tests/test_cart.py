@@ -8,6 +8,9 @@
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from threading import Barrier
 
 import pytest
 
@@ -117,3 +120,50 @@ def test_expired_order_generates_reminder(db):
 
     reminders = cart_service.list_reminders(1)
     assert any(r["type"] == "order_expired" for r in reminders)
+
+
+def test_payment_at_deadline_expires_order_before_next_scan(db, monkeypatch):
+    cart_service.add_to_cart(1, _first_product_id())
+    cart_service.checkout(1)
+    order = cart_service.list_orders(1)[0]
+
+    class DeadlineClock(datetime):
+        @classmethod
+        def now(cls):
+            return datetime.strptime(order["deadline"], cart_service.TIME_FORMAT)
+
+    monkeypatch.setattr(cart_service, "datetime", DeadlineClock)
+    assert "支付失败" in cart_service.pay_order(1, order["id"])
+    updated = cart_service.list_orders(1)[0]
+    assert updated["status"] == "expired"
+    assert updated["paid_at"] is None
+    assert cart_service.refresh_order_status() == {"expired": 0, "reminded": 0}
+    assert [r["type"] for r in cart_service.list_reminders(1)] == ["order_expired"]
+
+
+@pytest.mark.parametrize("overdue", [False, True])
+def test_concurrent_payments_and_scans(db, overdue):
+    cart_service.add_to_cart(1, _first_product_id())
+    cart_service.checkout(1)
+    order_id = cart_service.list_orders(1)[0]["id"]
+    deadline = "2000-01-01 00:00:00" if overdue else "2100-01-01 00:00:00"
+    with get_conn() as conn:
+        conn.execute("UPDATE orders SET deadline = ? WHERE id = ?", (deadline, order_id))
+
+    start = Barrier(4)
+
+    def run(pay):
+        start.wait(timeout=10)
+        if pay:
+            return "支付成功" in cart_service.pay_order(1, order_id)
+        cart_service.refresh_order_status()
+        return False
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        successes = sum(pool.map(run, [True, True, False, False]))
+
+    assert successes == (0 if overdue else 1)
+    assert cart_service.list_orders(1)[0]["status"] == ("expired" if overdue else "paid")
+    assert [r["type"] for r in cart_service.list_reminders(1)] == (
+        ["order_expired"] if overdue else []
+    )

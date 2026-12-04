@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.agent import loop
 from app.cart import service as cart_service
 from app.config import settings
-from app.db import database, seed
+from app.db import database, preferences, seed
 from app.db.database import get_conn
 from app.llm import config_store, stats
 from app.llm.client import llm
@@ -45,9 +45,16 @@ class ChatRequest(BaseModel):
     session_id: str = ""  # 前端浏览器会话号，用于隔离对话上下文；留空回退到用户级
 
 
-class PayRequest(BaseModel):
-    order_id: int
+class UserRequest(BaseModel):
     user_id: int = DEFAULT_USER_ID
+
+
+class PayRequest(UserRequest):
+    order_id: int
+
+
+class BudgetRequest(UserRequest):
+    budget_max: float | None = Field(gt=0, le=10_000_000)
 
 
 class ModelConfigRequest(BaseModel):
@@ -120,13 +127,10 @@ def chat(request: ChatRequest):
     """对话接口：以 SSE 流式返回模型正文增量与最终业务快照。"""
 
     def events():
-        if not llm.available:
-            note = "系统尚未配置大模型接口，请在右侧「设置」中填写 Base URL、模型名和 API Key 后再试。"
-            yield f"data: {json.dumps({'delta': note})}\n\n"
-            yield f"data: {json.dumps({'done': {'reply': note}})}\n\n"
-            return
         try:
-            for event in loop.run_turn_stream(request.user_id, request.message, request.session_id):
+            for event in loop.run_turn_stream(
+                request.user_id, request.message, request.session_id, local_search=not llm.available
+            ):
                 yield f"data: {json.dumps(event)}\n\n"
         except Exception as exc:  # noqa: BLE001 流内异常无法再改状态码，以 done 事件回传错误
             note = f"模型调用失败：{type(exc).__name__}: {exc}"
@@ -138,6 +142,22 @@ def chat(request: ChatRequest):
 @app.get("/api/cart")
 def get_cart(user_id: int = DEFAULT_USER_ID) -> dict:
     return cart_service.get_cart(user_id)
+
+
+@app.get("/api/preferences")
+def get_preferences(user_id: int = DEFAULT_USER_ID) -> dict:
+    return {"budget_max": preferences.get_budget(user_id)}
+
+
+@app.post("/api/preferences")
+def save_preferences(request: BudgetRequest) -> dict:
+    preferences.set_budget(request.user_id, request.budget_max)
+    return {"budget_max": request.budget_max}
+
+
+@app.post("/api/cart/checkout")
+def checkout_cart(request: UserRequest) -> dict:
+    return {"message": cart_service.checkout(request.user_id)}
 
 
 @app.get("/api/products/{product_id}")
